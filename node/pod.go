@@ -26,6 +26,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	pkgerrors "github.com/pkg/errors"
+	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
 	"github.com/virtual-kubelet/virtual-kubelet/internal/podutils"
 	"github.com/virtual-kubelet/virtual-kubelet/log"
 	"github.com/virtual-kubelet/virtual-kubelet/trace"
@@ -520,6 +521,20 @@ func (pc *PodController) deletePodsFromKubernetesHandler(ctx context.Context, ke
 	}
 	if string(k8sPod.UID) != uid {
 		log.G(ctx).WithField("k8sPodUID", k8sPod.UID).WithField("uid", uid).Warn("Not deleting pod because remote pod has different UID")
+		// UID-aware providers may still hold resources for the old incarnation; clean them up.
+		if g, ok := pc.provider.(PodByUIDGetter); ok {
+			oldPod, err := g.GetPodByUID(ctx, namespace, name, uid)
+			if err != nil && !errdefs.IsNotFound(err) {
+				span.SetStatus(err)
+				return err
+			}
+			if err == nil && oldPod != nil {
+				if err := pc.provider.DeletePod(ctx, oldPod); err != nil && !errdefs.IsNotFound(err) {
+					span.SetStatus(err)
+					return err
+				}
+			}
+		}
 		return nil
 	}
 	if running(&k8sPod.Status) {
