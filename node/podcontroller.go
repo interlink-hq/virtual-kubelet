@@ -75,6 +75,14 @@ type PodLifecycleHandler interface {
 	GetPods(context.Context) ([]*corev1.Pod, error)
 }
 
+// PodByUIDGetter is an optional extension to PodLifecycleHandler for providers that can track pods by UID.
+// When implemented, the controller uses it to clean up the previous incarnation of a pod that was
+// force-deleted and recreated with the same namespace/name. Legacy name-only providers skip that cleanup.
+type PodByUIDGetter interface {
+	// GetPodByUID retrieves a pod by namespace, name and UID from the provider.
+	GetPodByUID(ctx context.Context, namespace, name, uid string) (*corev1.Pod, error)
+}
+
 // PodNotifier is used as an extension to PodLifecycleHandler to support async updates of pod statuses.
 type PodNotifier interface {
 	// NotifyPods instructs the notifier to call the passed in function when
