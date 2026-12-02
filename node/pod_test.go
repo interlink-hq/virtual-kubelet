@@ -782,6 +782,85 @@ func TestReCreatePodRace(t *testing.T) {
 	t.Log("pod uid conflict test success")
 }
 
+type uidAwareTestProvider struct {
+	PodLifecycleHandler
+	getPodByUID func(context.Context, string, string, string) (*corev1.Pod, error)
+	deletePod   func(context.Context, *corev1.Pod) error
+}
+
+func (p *uidAwareTestProvider) GetPodByUID(ctx context.Context, namespace, name, uid string) (*corev1.Pod, error) {
+	return p.getPodByUID(ctx, namespace, name, uid)
+}
+
+func (p *uidAwareTestProvider) DeletePod(ctx context.Context, pod *corev1.Pod) error {
+	return p.deletePod(ctx, pod)
+}
+
+func TestDeleteRecreatedPodCleansUpOldUIDForUIDAwareProvider(t *testing.T) {
+	ctx := context.Background()
+	c := newTestController()
+
+	oldPod := &corev1.Pod{
+		ObjectMeta: v1.ObjectMeta{
+			Namespace: "default",
+			Name:      "nginx",
+			UID:       "old-uid",
+		},
+	}
+	newPod := oldPod.DeepCopy()
+	newPod.UID = "new-uid"
+	if err := c.podsInformer.Informer().GetStore().Add(newPod); err != nil {
+		t.Fatal(err)
+	}
+
+	var lookedUpUID string
+	var deletedPod *corev1.Pod
+	c.provider = &uidAwareTestProvider{
+		PodLifecycleHandler: c.mock,
+		getPodByUID: func(_ context.Context, namespace, name, uid string) (*corev1.Pod, error) {
+			assert.Equal(t, namespace, oldPod.Namespace)
+			assert.Equal(t, name, oldPod.Name)
+			lookedUpUID = uid
+			return oldPod.DeepCopy(), nil
+		},
+		deletePod: func(_ context.Context, pod *corev1.Pod) error {
+			deletedPod = pod
+			return nil
+		},
+	}
+
+	key := fmt.Sprintf("%s/%s/%s", oldPod.Namespace, oldPod.Name, oldPod.UID)
+	if err := c.deletePodsFromKubernetesHandler(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, lookedUpUID, string(oldPod.UID))
+	assert.Assert(t, deletedPod != nil)
+	assert.Equal(t, deletedPod.UID, oldPod.UID)
+}
+
+func TestDeleteRecreatedPodKeepsLegacyProviderUIDMismatchReturn(t *testing.T) {
+	ctx := context.Background()
+	c := newTestController()
+	oldPod := &corev1.Pod{
+		ObjectMeta: v1.ObjectMeta{
+			Namespace: "default",
+			Name:      "nginx",
+			UID:       "old-uid",
+		},
+	}
+	newPod := oldPod.DeepCopy()
+	newPod.UID = "new-uid"
+	if err := c.podsInformer.Informer().GetStore().Add(newPod); err != nil {
+		t.Fatal(err)
+	}
+
+	key := fmt.Sprintf("%s/%s/%s", oldPod.Namespace, oldPod.Name, oldPod.UID)
+	if err := c.deletePodsFromKubernetesHandler(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, c.mock.getAttemptedDeletes().read(), 0)
+}
+
 func TestUpdatePodStatusWithNilProviderStatus(t *testing.T) {
 	ctx := context.Background()
 	c := newTestController()
